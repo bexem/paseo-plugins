@@ -96,13 +96,6 @@ export type Sample = z.infer<typeof sample>;
 export type Container = z.infer<typeof container>;
 export type DockerProject = z.infer<typeof project>;
 
-/** CPU and memory only, from the background sampler: cheap enough for the sidebar to poll. */
-export const summaryRpc = defineRpc({
-  name: "resources.summary",
-  input: z.object({}),
-  output: z.object({ cpuPct: z.number().nullable(), memUsedBytes: bytes, memTotalBytes: bytes }),
-});
-
 export const snapshotRpc = defineRpc({
   name: "resources.snapshot",
   input: z.object({}),

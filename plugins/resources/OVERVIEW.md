@@ -1,7 +1,8 @@
 Resources shows what a Paseo host is spending its CPU, memory and disk on, and lets you clean up
 Docker without leaving Paseo, on desktop or phone.
 
-The sidebar row shows the host's CPU and memory use. The screen adds:
+The host's CPU and memory use appear in Paseo's Usage area, with CPU and Memory as
+pinnable windows, and the sidebar row opens the Resources screen. The screen adds:
 
 - CPU, memory and swap with the last 10 minutes as a chart, and free space per disk.
 - Memory by app: processes grouped by app, so a dozen language servers or browser helpers show
