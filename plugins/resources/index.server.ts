@@ -3,10 +3,11 @@ import {
   dockerActionRpc,
   signalProcessRpc,
   snapshotRpc,
+  summaryRpc,
   type Snapshot,
 } from "./shared/contracts";
 import { dockerAction, dockerSnapshot } from "./server/docker";
-import { startSampler, systemSnapshot } from "./server/system";
+import { startSampler, summary, systemSnapshot } from "./server/system";
 import { resourcesUsageSource } from "./server/usage";
 
 /**
@@ -54,6 +55,7 @@ export default function contribute(server: PluginServerContext) {
   const system = cachedSource(systemSnapshot, 5_000);
   const docker = cachedSource(dockerSnapshot, 8_000);
 
+  server.handle(summaryRpc, () => summary());
   server.registerUsageSource(resourcesUsageSource);
   server.handle(snapshotRpc, async (): Promise<Snapshot> => {
     const [s, d] = await Promise.all([system.get(), docker.get()]);
