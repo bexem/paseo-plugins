@@ -2,7 +2,7 @@ import { useRpc, type PluginClientContext, type PluginSidebarItemProps } from "@
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text } from "react-native";
-import { pct, ratio } from "./client/format";
+import { compactRate, pct, ratio } from "./client/format";
 import { ResourcesScreen } from "./client/screen";
 import { queryKey } from "./client/ui";
 import { summaryRpc } from "./shared/contracts";
@@ -15,8 +15,19 @@ function ResourcesItem({ theme, host, currentScreen, openScreen }: PluginSidebar
     queryFn: () => fetchSummary({}),
     refetchInterval: 15_000,
   }).data;
+  const net =
+    s && (s.netRxBytesPerSec !== null || s.netTxBytesPerSec !== null)
+      ? `↓${s.netRxBytesPerSec === null ? "–" : compactRate(s.netRxBytesPerSec)} ↑${s.netTxBytesPerSec === null ? "–" : compactRate(s.netTxBytesPerSec)}`
+      : "–";
   const summary = s
-    ? `${s.cpuPct === null ? "–" : pct(s.cpuPct)} · ${pct(ratio(s.memUsedBytes, s.memTotalBytes) * 100)}`
+    ? [
+        s.cpuPct === null ? "–" : pct(s.cpuPct),
+        pct(ratio(s.memUsedBytes, s.memTotalBytes) * 100),
+        s.diskUsedBytes !== null && s.diskFreeBytes !== null
+          ? pct(ratio(s.diskUsedBytes, s.diskUsedBytes + s.diskFreeBytes) * 100)
+          : "–",
+        net,
+      ].join(" · ")
     : "";
   return (
     <SidebarRow

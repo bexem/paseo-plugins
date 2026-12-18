@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -13,9 +13,13 @@ import { run } from "./exec";
 
 type Memory = Pick<Snapshot, "memory" | "swap">;
 type CpuTimes = { busy: number; total: number; steal: number };
+export type NetworkCounters = { rxBytes: number; txBytes: number };
+type RootDisk = { usedBytes: number; freeBytes: number; totalBytes: number };
 
 let lastCpu: { pct: number; stealPct: number | null } | null = null;
 let lastMemory: Memory | null = null;
+let lastDisk: RootDisk | null = null;
+let lastNet: { rxBytesPerSec: number; txBytesPerSec: number } | null = null;
 const history: Sample[] = [];
 
 /** Linux /proc/stat totals. Unlike os.cpus() they include iowait, softirq and steal. */
@@ -41,14 +45,84 @@ async function cpuTimes(): Promise<CpuTimes> {
   return { busy, total: busy + idle, steal: 0 };
 }
 
+/** Linux /proc/net/dev byte counters, summing every interface except loopback. */
+export function parseProcNetDev(text: string): NetworkCounters {
+  let rxBytes = 0;
+  let txBytes = 0;
+  for (const line of text.split("\n").slice(2)) {
+    const match = /^\s*([^:]+):\s*(.+)$/.exec(line);
+    if (!match) continue;
+    const name = match[1].trim();
+    if (name === "lo") continue;
+    const fields = match[2].trim().split(/\s+/).map(Number);
+    if (fields.length < 16) continue;
+    if (Number.isFinite(fields[0])) rxBytes += fields[0];
+    if (Number.isFinite(fields[8])) txBytes += fields[8];
+  }
+  return { rxBytes, txBytes };
+}
+
+/** macOS `netstat -ibn` byte counters, using physical en* interfaces when present. */
+export function parseNetstatBytes(text: string): NetworkCounters {
+  const lines = text.split("\n");
+  const headerIndex = lines.findIndex((line) => /^Name\s+.*Ibytes\s+.*Obytes/i.test(line));
+  if (headerIndex < 0) return { rxBytes: 0, txBytes: 0 };
+  const seen = new Map<string, NetworkCounters>();
+  for (const line of lines.slice(headerIndex + 1)) {
+    // Address can be blank for <Link#> rows, so count the fixed trailing columns from the end:
+    // ... Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll.
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 10 || /^lo\d*$/i.test(cols[0]) || seen.has(cols[0])) continue;
+    const rx = Number(cols[cols.length - 5]);
+    const tx = Number(cols[cols.length - 2]);
+    if (!Number.isFinite(rx) || !Number.isFinite(tx)) continue;
+    seen.set(cols[0], { rxBytes: rx, txBytes: tx });
+  }
+  const rows = [...seen].filter(([name]) => !/^lo\d*$/i.test(name));
+  const physical = rows.filter(([name]) => /^en\d+$/i.test(name));
+  const chosen = physical.length > 0 ? physical : rows;
+  let rxBytes = 0;
+  let txBytes = 0;
+  for (const [, counters] of chosen) {
+    rxBytes += counters.rxBytes;
+    txBytes += counters.txBytes;
+  }
+  return { rxBytes, txBytes };
+}
+
+async function networkCounters(): Promise<NetworkCounters | null> {
+  if (process.platform === "linux") {
+    return parseProcNetDev(await readFile("/proc/net/dev", "utf8"));
+  }
+  if (process.platform === "darwin") {
+    return parseNetstatBytes(await run("netstat", ["-ibn"], 5_000));
+  }
+  return null;
+}
+
+async function rootDisk(): Promise<RootDisk | null> {
+  const stats = await statfs("/");
+  const totalBytes = Number(stats.blocks) * Number(stats.bsize);
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+  const usedBytes = totalBytes - Number(stats.bfree) * Number(stats.bsize);
+  const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+  return { totalBytes, usedBytes: Math.max(0, usedBytes), freeBytes: Math.max(0, freeBytes) };
+}
+
 /**
- * Samples CPU, memory and swap every SAMPLE_SECONDS for as long as the plugin runs, so snapshots
- * never wait for a reading and the charts cover the last 10 minutes even when nobody was looking.
+ * Samples CPU, memory, network and storage every SAMPLE_SECONDS, so snapshots never wait for a
+ * reading and the charts cover the last 10 minutes even when nobody was looking.
  */
 export function startSampler(): () => void {
   let previous: CpuTimes | null = null;
+  let previousNet: (NetworkCounters & { at: number }) | null = null;
   const tick = async () => {
-    const current = await cpuTimes().catch(() => null);
+    const now = Date.now();
+    const [current, currentNet, currentDisk] = await Promise.all([
+      cpuTimes().catch(() => null),
+      networkCounters().catch(() => null),
+      rootDisk().catch(() => null),
+    ]);
     if (current && previous && current.total > previous.total) {
       const elapsed = current.total - previous.total;
       lastCpu = {
@@ -57,6 +131,15 @@ export function startSampler(): () => void {
       };
     }
     previous = current ?? previous;
+    if (currentNet && previousNet && now > previousNet.at) {
+      const elapsed = (now - previousNet.at) / 1000;
+      lastNet = {
+        rxBytesPerSec: Math.max(0, currentNet.rxBytes - previousNet.rxBytes) / elapsed,
+        txBytesPerSec: Math.max(0, currentNet.txBytes - previousNet.txBytes) / elapsed,
+      };
+    }
+    if (currentNet) previousNet = { ...currentNet, at: now };
+    if (currentDisk) lastDisk = currentDisk;
     lastMemory = await memory().catch(() => lastMemory);
     if (!lastCpu || !lastMemory) return;
     const { memory: m, swap } = lastMemory;
@@ -64,6 +147,8 @@ export function startSampler(): () => void {
       cpu: lastCpu.pct / 100,
       mem: m.usedBytes / m.totalBytes,
       swap: swap ? swap.usedBytes / swap.totalBytes : 0,
+      netRx: lastNet?.rxBytesPerSec ?? 0,
+      netTx: lastNet?.txBytesPerSec ?? 0,
     });
     if (history.length > HISTORY_SAMPLES) history.splice(0, history.length - HISTORY_SAMPLES);
   };
@@ -297,9 +382,22 @@ export async function summary(): Promise<{
   cpuPct: number | null;
   memUsedBytes: number;
   memTotalBytes: number;
+  diskUsedBytes: number | null;
+  diskFreeBytes: number | null;
+  netRxBytesPerSec: number | null;
+  netTxBytesPerSec: number | null;
 }> {
   const { memory: m } = lastMemory ?? (await memory());
-  return { cpuPct: lastCpu?.pct ?? null, memUsedBytes: m.usedBytes, memTotalBytes: m.totalBytes };
+  const disk = lastDisk ?? (await rootDisk().catch(() => null));
+  return {
+    cpuPct: lastCpu?.pct ?? null,
+    memUsedBytes: m.usedBytes,
+    memTotalBytes: m.totalBytes,
+    diskUsedBytes: disk?.usedBytes ?? null,
+    diskFreeBytes: disk?.freeBytes ?? null,
+    netRxBytesPerSec: lastNet?.rxBytesPerSec ?? null,
+    netTxBytesPerSec: lastNet?.txBytesPerSec ?? null,
+  };
 }
 
 /** Everything but Docker. A failing part comes back empty rather than failing the whole view. */
@@ -325,6 +423,10 @@ export async function systemSnapshot(): Promise<Omit<Snapshot, "docker">> {
     stealPct: lastCpu?.stealPct ?? null,
     load: [l1, l5, l15],
     ...mem,
+    network: {
+      rxBytesPerSec: lastNet?.rxBytesPerSec ?? null,
+      txBytesPerSec: lastNet?.txBytesPerSec ?? null,
+    },
     disks: diskList,
     ...procs,
     history: [...history],

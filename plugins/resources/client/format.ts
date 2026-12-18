@@ -15,6 +15,11 @@ export const bytes = (value: number) => scaled(value, 1000);
 /** Memory and swap, in binary units labelled GB, as Activity Monitor and most tools show RAM. */
 export const memory = (value: number) => scaled(value, 1024);
 
+/** Network throughput in decimal units per second. */
+export const rate = (value: number) => `${bytes(value)}/s`;
+/** Compact per-second rate for the sidebar row. */
+export const compactRate = (value: number) => `${bytes(value).replace(" ", "")}/s`;
+
 export const pct = (value: number) => `${value >= 10 ? Math.round(value) : value.toFixed(1)}%`;
 
 export function duration(seconds: number): string {

@@ -14,7 +14,7 @@ import {
   type PruneTarget,
   type Snapshot,
 } from "../shared/contracts";
-import { bytes, count, duration, memory, pct, ratio } from "./format";
+import { bytes, compactRate, count, duration, memory, pct, rate, ratio } from "./format";
 import {
   Button,
   Card,
@@ -105,23 +105,27 @@ function Metric({
   value,
   detail,
   chart,
+  valueSize = 22,
 }: {
   theme: PluginTheme;
   label: string;
   value: string;
   detail: string;
-  chart: { history: number[] } | { fill: number };
+  chart?: { history: number[] } | { fill: number };
+  valueSize?: number;
 }) {
   const c = theme.colors;
   return (
     <Card theme={theme}>
       <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{label}</Text>
-      <Text style={{ color: c.foreground, fontSize: 22, fontWeight: "600" }}>{value}</Text>
-      {"history" in chart ? (
-        <Sparkline theme={theme} values={chart.history} label={`${label}, last 10 minutes`} />
-      ) : (
-        <Meter theme={theme} value={chart.fill} />
-      )}
+      <Text style={{ color: c.foreground, fontSize: valueSize, fontWeight: "600" }}>{value}</Text>
+      {chart ? (
+        "history" in chart ? (
+          <Sparkline theme={theme} values={chart.history} label={`${label}, last 10 minutes`} />
+        ) : (
+          <Meter theme={theme} value={chart.fill} />
+        )
+      ) : null}
       <Text style={{ color: c.foregroundMuted, fontSize: 12 }} numberOfLines={1}>
         {detail}
       </Text>
@@ -131,6 +135,10 @@ function Metric({
 
 function SystemCards({ theme, s }: { theme: PluginTheme; s: Snapshot }) {
   const load = s.load.map((l) => l.toFixed(1)).join(" · ");
+  const netRx = s.network.rxBytesPerSec;
+  const netTx = s.network.txBytesPerSec;
+  const netHistory = s.history.map((h) => (h.netRx ?? 0) + (h.netTx ?? 0));
+  const netPeak = Math.max(1, ...netHistory);
   // steal is Linux-only and worth a mention only when a neighbour actually takes some
   const steal = s.stealPct !== null && s.stealPct >= 0.5 ? ` · steal ${pct(s.stealPct)}` : "";
   return (
@@ -158,6 +166,14 @@ function SystemCards({ theme, s }: { theme: PluginTheme; s: Snapshot }) {
           chart={{ history: s.history.map((h) => h.swap) }}
         />
       ) : null}
+      <Metric
+        theme={theme}
+        label="Network"
+        value={`↓${netRx === null ? "–" : compactRate(netRx)} ↑${netTx === null ? "–" : compactRate(netTx)}`}
+        detail={`down ${rate(netRx ?? 0)} · up ${rate(netTx ?? 0)}`}
+        chart={{ history: netHistory.map((value) => value / netPeak) }}
+        valueSize={18}
+      />
       {s.disks.map((disk) => (
         <Metric
           key={disk.mount}

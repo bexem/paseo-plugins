@@ -19,8 +19,14 @@ const processInfo = z.object({
 // processes grouped by app: "Google Chrome" for all its helpers, "tsserver" for every tsserver
 const app = z.object({ name: z.string(), count: z.number().int(), memBytes: bytes });
 
-// one sample per SAMPLE_SECONDS, oldest first; each value is a used fraction 0..1
-const sample = z.object({ cpu: z.number(), mem: z.number(), swap: z.number() });
+// one sample per SAMPLE_SECONDS, oldest first; cpu/mem/swap are used fractions 0..1, network is bytes/s
+const sample = z.object({
+  cpu: z.number(),
+  mem: z.number(),
+  swap: z.number(),
+  netRx: z.number().nonnegative().optional(),
+  netTx: z.number().nonnegative().optional(),
+});
 
 const container = z.object({
   id: z.string(),
@@ -81,6 +87,10 @@ const snapshotSchema = z.object({
   load: z.tuple([z.number(), z.number(), z.number()]),
   memory: z.object({ totalBytes: bytes, usedBytes: bytes }),
   swap: z.object({ totalBytes: bytes, usedBytes: bytes }).nullable(),
+  network: z.object({
+    rxBytesPerSec: z.number().nonnegative().nullable(),
+    txBytesPerSec: z.number().nonnegative().nullable(),
+  }),
   disks: z.array(z.object({ mount: z.string(), totalBytes: bytes, usedBytes: bytes, freeBytes: bytes })),
   topCpu: z.array(processInfo),
   topMemory: z.array(processInfo),
@@ -96,11 +106,19 @@ export type Sample = z.infer<typeof sample>;
 export type Container = z.infer<typeof container>;
 export type DockerProject = z.infer<typeof project>;
 
-/** CPU and memory only, from the background sampler: cheap enough for the sidebar to poll. */
+/** Host metrics from the background sampler: cheap enough for the sidebar to poll. */
 export const summaryRpc = defineRpc({
   name: "resources.summary",
   input: z.object({}),
-  output: z.object({ cpuPct: z.number().nullable(), memUsedBytes: bytes, memTotalBytes: bytes }),
+  output: z.object({
+    cpuPct: z.number().nullable(),
+    memUsedBytes: bytes,
+    memTotalBytes: bytes,
+    diskUsedBytes: bytes.nullable(),
+    diskFreeBytes: bytes.nullable(),
+    netRxBytesPerSec: z.number().nonnegative().nullable(),
+    netTxBytesPerSec: z.number().nonnegative().nullable(),
+  }),
 });
 
 export const snapshotRpc = defineRpc({

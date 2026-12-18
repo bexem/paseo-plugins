@@ -7,6 +7,8 @@ import {
   parseDf,
   parseLinuxTop,
   parseMacTop,
+  parseNetstatBytes,
+  parseProcNetDev,
   parseProcStat,
   parsePs,
   processName,
@@ -169,4 +171,22 @@ test("app groups fold helper processes into their app", () => {
   assert.equal(appName("Paseo Helper"), "Paseo");
   assert.equal(appName("Codex (Renderer)"), "Codex");
   assert.equal(appName("tsserver"), "tsserver");
+});
+
+test("network counters: Linux /proc/net/dev and macOS netstat skip loopback", () => {
+  const proc = `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 23610922   14079    0    0    0    0          0         0 23610922   14079    0    0    0       0          0
+  eth0: 31009663   52577    0    0    0    0          0      1530 25584328   44930    0    0    0       0          0          0
+`;
+  assert.deepEqual(parseProcNetDev(proc), { rxBytes: 31009663, txBytes: 25584328 });
+
+  const netstat = `Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0       16384 <Link#1>                        642176 0    128557152    55217 0   128557152     0
+lo0       16384 127           localhost         642176 0    128557152    55217 0   128557152     0
+en0       1500  <Link#2>                    100 0      123456       50 0       654321     0
+en0       1500  192.168.1.5   router           100 0      123456       50 0       654321     0
+utun3     1380  <Link#20>                    50 0        7777       50 0         8888     0
+`;
+  assert.deepEqual(parseNetstatBytes(netstat), { rxBytes: 123456, txBytes: 654321 });
 });
